@@ -106,7 +106,9 @@ ralph "Build a REST API for todos with CRUD operations and tests. \
 ralph "<prompt>" [options]
 
 Options:
+  --min-iterations N       Require at least N iterations before completion (default: 1)
   --max-iterations N       Stop after N iterations (default: unlimited)
+  --iterations N           Run exactly N iterations (mutually exclusive with --min-iterations/--max-iterations)
   --completion-promise T   Text that signals completion (default: COMPLETE)
   --model MODEL            OpenCode model to use
   --prompt-file, --file, -f  Read prompt content from a file

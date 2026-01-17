@@ -33,7 +33,9 @@ Arguments:
   prompt              Task description for the AI to work on
 
 Options:
+  --min-iterations N  Require at least N iterations before completion (default: 1)
   --max-iterations N  Maximum iterations before stopping (default: unlimited)
+  --iterations N      Run exactly N iterations (mutually exclusive with --min/max)
   --completion-promise TEXT  Phrase that signals completion (default: COMPLETE)
   --model MODEL       Model to use (e.g., anthropic/claude-sonnet)
   --prompt-file, --file, -f  Read prompt content from a file
@@ -151,8 +153,16 @@ if (args.includes("--status")) {
   if (state?.active) {
     const elapsed = Date.now() - new Date(state.startedAt).getTime();
     const elapsedStr = formatDurationLong(elapsed);
+    const minRequired = state.minIterations ?? 1;
     console.log(`🔄 ACTIVE LOOP`);
-    console.log(`   Iteration:    ${state.iteration}${state.maxIterations > 0 ? ` / ${state.maxIterations}` : " (unlimited)"}`);
+    if (state.maxIterations > 0 && minRequired === state.maxIterations) {
+      console.log(`   Iteration:    ${state.iteration} / ${state.maxIterations} (exact)`);
+    } else {
+      console.log(`   Iteration:    ${state.iteration}${state.maxIterations > 0 ? ` / ${state.maxIterations}` : " (unlimited)"}`);
+      if (minRequired > 1) {
+        console.log(`   Min required: ${minRequired}`);
+      }
+    }
     console.log(`   Started:      ${state.startedAt}`);
     console.log(`   Elapsed:      ${elapsedStr}`);
     console.log(`   Promise:      ${state.completionPromise}`);
@@ -275,6 +285,7 @@ function formatDurationLong(ms: number): string {
 // Parse options
 let prompt = "";
 let maxIterations = 0; // 0 = unlimited
+let minIterations = 1;
 let completionPromise = "COMPLETE";
 let model = "";
 let autoCommit = true;
@@ -284,19 +295,40 @@ let promptFile = "";
 let streamOutput = true;
 let verboseTools = false;
 let promptSource = "";
+let minIterationsProvided = false;
+let maxIterationsProvided = false;
+let exactIterations = 0;
+let exactIterationsProvided = false;
 
 const promptParts: string[] = [];
 
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
 
-  if (arg === "--max-iterations") {
+  if (arg === "--min-iterations") {
+    const val = args[++i];
+    if (!val || isNaN(parseInt(val))) {
+      console.error("Error: --min-iterations requires a number");
+      process.exit(1);
+    }
+    minIterations = parseInt(val);
+    minIterationsProvided = true;
+  } else if (arg === "--max-iterations") {
     const val = args[++i];
     if (!val || isNaN(parseInt(val))) {
       console.error("Error: --max-iterations requires a number");
       process.exit(1);
     }
     maxIterations = parseInt(val);
+    maxIterationsProvided = true;
+  } else if (arg === "--iterations") {
+    const val = args[++i];
+    if (!val || isNaN(parseInt(val))) {
+      console.error("Error: --iterations requires a number");
+      process.exit(1);
+    }
+    exactIterations = parseInt(val);
+    exactIterationsProvided = true;
   } else if (arg === "--completion-promise") {
     const val = args[++i];
     if (!val) {
@@ -377,6 +409,30 @@ if (promptFile) {
   prompt = promptParts.join(" ");
 }
 
+if (minIterations < 1) {
+  console.error("Error: --min-iterations must be at least 1");
+  process.exit(1);
+}
+
+if (exactIterationsProvided) {
+  if (minIterationsProvided || maxIterationsProvided) {
+    console.error("Error: --iterations cannot be used with --min-iterations or --max-iterations");
+    process.exit(1);
+  }
+  if (exactIterations < 1) {
+    console.error("Error: --iterations must be at least 1");
+    process.exit(1);
+  }
+  minIterations = exactIterations;
+  maxIterations = exactIterations;
+  maxIterationsProvided = true;
+}
+
+if (maxIterations > 0 && minIterations > maxIterations) {
+  console.error("Error: --min-iterations cannot exceed --max-iterations");
+  process.exit(1);
+}
+
 if (!prompt) {
   console.error("Error: No prompt provided");
   console.error("Usage: ralph \"Your task description\" [options]");
@@ -388,6 +444,7 @@ interface RalphState {
   active: boolean;
   iteration: number;
   maxIterations: number;
+  minIterations: number;
   completionPromise: string;
   prompt: string;
   startedAt: string;
@@ -862,6 +919,7 @@ async function runRalphLoop(): Promise<void> {
     active: true,
     iteration: 1,
     maxIterations,
+    minIterations,
     completionPromise,
     prompt,
     startedAt: new Date().toISOString(),
@@ -886,7 +944,14 @@ async function runRalphLoop(): Promise<void> {
     console.log(`Task: ${promptPreview}`);
   }
   console.log(`Completion promise: ${completionPromise}`);
-  console.log(`Max iterations: ${maxIterations > 0 ? maxIterations : "unlimited"}`);
+  if (maxIterations > 0 && minIterations === maxIterations && minIterations > 0) {
+    console.log(`Exact iterations: ${maxIterations}`);
+  } else {
+    if (minIterations > 1) {
+      console.log(`Min iterations: ${minIterations}`);
+    }
+    console.log(`Max iterations: ${maxIterations > 0 ? maxIterations : "unlimited"}`);
+  }
   if (model) console.log(`Model: ${model}`);
   if (disablePlugins) console.log("OpenCode plugins: non-auth plugins disabled");
   if (allowAllPermissions) console.log("Permissions: auto-approve all tools");
@@ -1005,7 +1070,8 @@ async function runRalphLoop(): Promise<void> {
       }
 
       const combinedOutput = `${result}\n${stderr}`;
-      const completionDetected = checkCompletion(combinedOutput, completionPromise);
+      const completionDetected =
+        state.iteration >= state.minIterations && checkCompletion(combinedOutput, completionPromise);
 
       const iterationDuration = Date.now() - iterationStart;
 
